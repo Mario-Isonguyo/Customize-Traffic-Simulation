@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Customize Traffic light</title>
+  <style>
+    :root{ --lane-w:90px; --lane-h:140px; --car-w:22px; --car-h:16px; --queue-gap:26px; }
+
+    body {
+      margin: 0;
+      font-family: Inter, Arial, sans-serif;
+      background:#222;
+      color:#fff;
+      display:flex;
+      flex-direction:column;
+      align-items:center;
+      padding:18px;
+    }
+
+    h1 {text-align: center; margin:6px 0 4px; font-size:20px; }
+    .mode { margin-bottom:12px; font-weight:600; }
+
+    .intersection {
+      display:grid;
+      grid-template-columns: var(--lane-w) var(--lane-w);
+      grid-template-rows: var(--lane-h) var(--lane-h);
+      gap:36px;
+    }
+
+    .road {
+      width:var(--lane-w);
+      height:var(--lane-h);
+      background:#2e2e2e;
+      position:relative;
+      border-radius:5px;
+      box-shadow:0 6px 14px rgba(0,0,0,0.5) inset;
+      overflow:visible;
+    }
+
+    /* traffic box top-left in each lane */
+    .traffic-light {
+      position:absolute;
+      top:5px;
+      left:5px;
+      width:15px;
+      background:#111;
+      padding:6px 6px;
+      border-radius:6px;
+      box-shadow:0 2px 6px rgba(0,0,0,0.6);
+      font-size:12px;
+    }
+
+    .light { width:12px; height:12px; margin:6px auto; border-radius:50%; background:#222; opacity:0.35; }
+    .red.on { background:red; opacity:1; }
+    .yellow.on { background:gold; opacity:1; }
+    .green.on { background:limegreen; opacity:1; }
+
+    .timer {text-align: center; margin-top:4px; font-weight:700; font-size:13px; color:#fff; }
+
+    /* car element */
+    .car {
+      width:var(--car-w);
+      height:var(--car-h);
+      border-radius:3px;
+      position:absolute;
+      will-change:transform, left, top;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.4);
+    }
+
+    /* info panel */
+    .info {
+      margin-top:18px;
+      background: rgba(0,0,0,0.25);
+      padding:10px 14px;
+      border-radius:8px;
+      font-size:14px;
+      text-align: center;
+      /* min-width:100px; */
+    }
+    .info p { margin:6px 0; font-size:14px; }
+    .small{ font-size:12px; color:#ddd; margin-top:6px }
+  </style>
+</head>
+<body>
+  <h1>Traffic simulation — smooth driving & exact counters</h1>
+  <P>LT-N. RT-E, RD-S, LD-W</P>
+  <div class="mode" id="modeDisplay">Mode: —</div>
+
+  
+  <div class="intersection" id="intersection">
+    <div class="road" id="north">
+      <div class="traffic-light">
+        <div class="light red"></div>
+        <div class="light yellow"></div>
+        <div class="light green"></div>
+        <div class="timer" id="timer-north">--</div>
+      </div>
+    </div>
+     
+
+    <div class="road" id="east">
+      <div class="traffic-light">
+        <div class="light red"></div>
+        <div class="light yellow"></div>
+        <div class="light green"></div>
+        <div class="timer" id="timer-east">--</div>
+      </div>
+    </div>
+
+    <div class="road" id="west">
+      <div class="traffic-light">
+        <div class="light red"></div>
+        <div class="light yellow"></div>
+        <div class="light green"></div>
+        <div class="timer" id="timer-west">--</div>
+      </div>
+    </div>
+
+    <div class="road" id="south">
+      <div class="traffic-light">
+        <div class="light red"></div>
+        <div class="light yellow"></div>
+        <div class="light green"></div>
+        <div class="timer" id="timer-south">--</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="info">
+    <p>North: Passed <strong id="passed-north">0</strong> | Waiting <strong id="wait-north">6</strong></p>
+    <p>East: Passed <strong id="passed-east">0</strong> | Waiting <strong id="wait-east">4</strong></p>
+    <p>South: Passed <strong id="passed-south">0</strong> | Waiting <strong id="wait-south">3</strong></p>
+    <p>West: Passed <strong id="passed-west">0</strong> | Waiting <strong id="wait-west">5</strong></p>
+    <div class="small">Cars are colored randomly, move smoothly, pause at yellow/red, and resume on green. Counters stay exact.</div>
+  </div>
+
+  <script>
+  /***** Traffic simulation JS *****
+   - Smooth driving via requestAnimationFrame (pausable)
+   - Exact counters: waiting decreases when car starts move; passed increases only when car finishes while green
+   - Per-signal timers and mode (Day/Night) updated live
+   - New cars arriving randomly
+  **********************************/
+
+  // ----- CONFIG & STATE -----
+  const lanes = ["north","east","south","west"];
+  const initialCars = { north:6, east:4, south:3, west:5 };
+
+  // Day/Night mode durations (live)
+  function getModeDurations(){
+    const hour = new Date().getHours();
+    if (hour >= 22 || hour < 6) {
+      // night
+      return { green:10, yellow:2, red:4, label:"Mode: 🌙 Night" };
+    } else {
+      // day
+      return { green:20, yellow:2, red:6, label:"Mode: ☀️ Day" };
+    }
+  }
+
+  // DOM refs
+  const roadsEl = {
+    north: document.getElementById("north"),
+    east:  document.getElementById("east"),
+    south: document.getElementById("south"),
+    west:  document.getElementById("west")
+  };
+  const timerEls = {
+    north: document.getElementById("timer-north"),
+    east:  document.getElementById("timer-east"),
+    south: document.getElementById("timer-south"),
+    west:  document.getElementById("timer-west")
+  };
+  const passedEls = {
+    north: document.getElementById("passed-north"),
+    east:  document.getElementById("passed-east"),
+    south: document.getElementById("passed-south"),
+    west:  document.getElementById("passed-west")
+  };
+  const waitEls = {
+    north: document.getElementById("wait-north"),
+    east:  document.getElementById("wait-east"),
+    south: document.getElementById("wait-south"),
+    west:  document.getElementById("wait-west")
+  };
+  const modeDisplay = document.getElementById("modeDisplay");
+
+  // per-lane queues of Car instances (Car defined below)
+  const laneQueues = { north:[], east:[], south:[], west:[] };
+
+  // per-lane display timers (seconds remaining for current color)
+  const timersRemaining = { north:0, east:0, south:0, west:0 };
+
+  // current phase machine
+  const phases = [
+    "A_green", "A_yellow", "all_red_AtoB",
+    "B_green", "B_yellow", "all_red_BtoA"
+  ];
+  let phaseIndex = 0;
+  let phaseTimeLeft = 0;
+
+  // helper sets
+  const A_group = ["north","south"];
+  const B_group = ["east","west"];
+
+  // random colors palette
+  const colorPalette = ["#e74c3c","#2ecc71","#3498db","#f1c40f","#9b59b6","#e67e22","#1abc9c","#ecf0f1","#95a5a6"];
+
+  // ----- Car class: smooth pausable animation -----
+  class Car {
+    constructor(dir){
+      this.dir = dir;
+      this.el = document.createElement("div");
+      this.el.className = "car";
+      this.el.style.background = colorPalette[Math.floor(Math.random()*colorPalette.length)];
+      this.moving = false;   // has started moving across
+      this.paused = false;
+      this.progress = 0;     // 0..1 across the travel distance
+      this.speed = (Math.random() * 60) + 80; // px/sec (80 - 140)
+      this._raf = null;
+      this._lastTs = null;
+      // compute positions once element is in DOM and lane sizes are available
+      this.start = null;
+      this.end = null;
+      this.distance = null;
+      this.axis = null; // 'x' or 'y'
+      this.directionSign = 1; // +1 or -1
+    }
+
+    // prepare geometry (call after car is appended to lane)
+    computeGeometry(){
+      const lane = roadsEl[this.dir];
+      const laneRect = lane.getBoundingClientRect();
+      const carW = parseInt(getComputedStyle(this.el).width);
+      const carH = parseInt(getComputedStyle(this.el).height);
+
+      if (this.dir === "north"){
+        // move from above -> downwards (y increases)
+        const centerX = (laneRect.width - carW)/2;
+        this.el.style.left = centerX + "px";
+        this.axis = "y";
+        this.start = - (carH + 8);
+        this.end   = laneRect.height + (carH + 8);
+        this.directionSign = 1;
+      } else if (this.dir === "south"){
+        // move from below -> upwards (y decreases)
+        const centerX = (laneRect.width - carW)/2;
+        this.el.style.left = centerX + "px";
+        this.axis = "y";
+        this.start = laneRect.height + (carH + 8);
+        this.end   = - (carH + 8);
+        this.directionSign = -1;
+      } else if (this.dir === "west"){
+        // move left -> right
+        const centerY = (laneRect.height - carH)/2;
+        this.el.style.top = centerY + "px";
+        this.axis = "x";
+        this.start = - (carW + 8);
+        this.end   = laneRect.width + (carW + 8);
+        this.directionSign = 1;
+      } else if (this.dir === "east"){
+        // move right -> left
+        const centerY = (laneRect.height - carH)/2;
+        this.el.style.top = centerY + "px";
+        this.axis = "x";
+        this.start = laneRect.width + (carW + 8);
+        this.end   = - (carW + 8);
+        this.directionSign = -1;
+      }
+      this.distance = Math.abs(this.end - this.start);
+      // set initial position to start for moving cars; for queued cars we place them off start by updateQueuePositions
+    }
+
+    // instantly put the element at a position (px) along axis (used for queue positions)
+    setPosAt(val){
+      if (this.axis === "x") this.el.style.left = val + "px";
+      else this.el.style.top = val + "px";
+    }
+
+    // start movement (pausable)
+    startMove(){
+      if (this.moving) return;
+      this.moving = true;
+      this.paused = false;
+      // ensure geometry computed
+      this.computeGeometry();
+      // if started from queued position (which may be at start offset), convert queued pos to progress fraction
+      // We'll compute progress from current css position
+      this.progress = this._computeProgressFromElement();
+      this._lastTs = null;
+      this._step = this._step.bind(this);
+      this._raf = requestAnimationFrame(this._step);
+      // bring above
+      this.el.style.zIndex = 100;
+    }
+
+    // compute progress 0..1 from current position
+    _computeProgressFromElement(){
+      const cur = this.axis==="x" ? parseFloat(this.el.style.left || 0) : parseFloat(this.el.style.top || 0);
+      // if style uses % or unset, fallback to start
+      if (isNaN(cur)) return 0;
+      // map start..end to 0..1
+      // caution: start may be greater than end, but distance is positive; use formula:
+      const p = (cur - this.start) / (this.end - this.start);
+      return Math.min(Math.max(p, 0), 1);
+    }
+
+    _step(ts){
+      if (this.paused) { this._lastTs = null; this._raf = requestAnimationFrame(this._step); return; }
+      if (!this._lastTs) this._lastTs = ts;
+      const dt = (ts - this._lastTs)/1000;
+      this._lastTs = ts;
+      // progress delta
+      const deltaPx = this.speed * dt;
+      const deltaProgress = deltaPx / this.distance;
+      this.progress += deltaProgress * (this.directionSign === 1 ? 1 : 1); // progress scalar
+      if (this.progress >= 1){
+        // put exactly at end then finish
+        if (this.axis === "x") this.el.style.left = this.end + "px"; else this.el.style.top = this.end + "px";
+        this._finish();
+        return;
+      } else {
+        const pos = this.start + (this.end - this.start) * this.progress;
+        if (this.axis === "x") this.el.style.left = pos + "px"; else this.el.style.top = pos + "px";
+      }
+      this._raf = requestAnimationFrame(this._step);
+    }
+
+    pause(){ this.paused = true; }
+
+    resume(){ if (!this.moving) return; if (!this.paused) return; this.paused = false; this._lastTs = null; this._raf = requestAnimationFrame(this._step); }
+
+    stopAnimation(){ if (this._raf) cancelAnimationFrame(this._raf); this._raf = null; this._lastTs = null; }
+
+    // invoked when a car reaches the end (progress >=1)
+    _finish(){
+      this.stopAnimation();
+      this.moving = false;
+      this.paused = false;
+      // final cleanup and notify external handler
+      onCarFinish(this.dir, this);
+    }
+  } // Car class end
+
+  // ----- helpers to manage DOM positions for queued cars -----
+  function updateQueuePositions(dir){
+    const queue = laneQueues[dir];
+    const lane = roadsEl[dir];
+    const laneRect = lane.getBoundingClientRect();
+    const carW = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--car-w')) || 22;
+    const carH = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--car-h')) || 16;
+    let qIndex = 0;
+    for (let i = 0; i < queue.length; i++){
+      const carObj = queue[i];
+      if (carObj.moving) continue; // moving cars are positioned by their animation
+      // queued position depends on direction
+      if (dir === "north"){
+        const left = (laneRect.width - carW)/2;
+        const top = - (qIndex + 1) * parseInt(getComputedStyle(document.documentElement).getPropertyValue('--queue-gap')) ;
+        carObj.el.style.left = left + "px";
+        carObj.el.style.top = top + "px";
+      } else if (dir === "south"){
+        const left = (laneRect.width - carW)/2;
+        const top = laneRect.height + (qIndex + 1) * parseInt(getComputedStyle(document.documentElement).getPropertyValue('--queue-gap'));
+        carObj.el.style.left = left + "px";
+        carObj.el.style.top = top + "px";
+      } else if (dir === "west"){
+        const top = (laneRect.height - carH)/2;
+        const left = - (qIndex + 1) * parseInt(getComputedStyle(document.documentElement).getPropertyValue('--queue-gap'));
+        carObj.el.style.top = top + "px";
+        carObj.el.style.left = left + "px";
+      } else if (dir === "east"){
+        const top = (laneRect.height - carH)/2;
+        const left = laneRect.width + (qIndex + 1) * parseInt(getComputedStyle(document.documentElement).getPropertyValue('--queue-gap'));
+        carObj.el.style.top = top + "px";
+        carObj.el.style.left = left + "px";
+      }
+      qIndex++;
+    }
+  }
+
+  // ----- add/remove cars -----
+  function addCarToLane(dir){
+    const lane = roadsEl[dir];
+    const car = new Car(dir);
+    lane.appendChild(car.el);
+    car.computeGeometry(); // compute geometry now that element is in DOM
+    // push to the queue
+    laneQueues[dir].push(car);
+    updateQueuePositions(dir);
+    waitEls[dir].textContent = laneQueues[dir].filter(c=>!c.moving).length;
+    return car;
+  }
+
+  // Remove car from queue array (by identity)
+  function removeCarFromQueue(dir, carObj){
+    const q = laneQueues[dir];
+    const idx = q.indexOf(carObj);
+    if (idx >= 0) q.splice(idx,1);
+    updateQueuePositions(dir);
+    waitEls[dir].textContent = laneQueues[dir].filter(c=>!c.moving).length;
+  }
+
+  // Called when a car finishes crossing (Car._finish will call this)
+  function onCarFinish(dir, carObj){
+    // remove DOM element and from queue (if still in queue)
+    try { carObj.el.remove(); } catch(e){}
+    removeCarFromQueue(dir, carObj);
+    // increment passed only if the lane is currently green (it should be since we pause cars on yellow/red)
+    if (currentLaneColor(dir) === "green"){
+      passedEls[dir].textContent = parseInt(passedEls[dir].textContent,10) + 1;
+    } else {
+      // If it somehow finished outside green, do not count; (shouldn't occur because we pause on yellow/red)
+      // but to keep consistency, we can re-add car to queue front (not expected).
+    }
+  }
+
+  // find first non-moving car and start it
+  function releaseCar(dir){
+    const queue = laneQueues[dir];
+    const carToStart = queue.find(c => !c.moving);
+    if (!carToStart) return;
+    // mark it as moving immediately (so waiting count reduces instantly)
+    // decrement waiting shown
+    // start the car movement
+    carToStart.startMove();
+    updateQueuePositions(dir);
+    waitEls[dir].textContent = laneQueues[dir].filter(c=>!c.moving).length;
+  }
+
+  // helper to pause/resume all moving cars in a lane
+  function pauseMovingInLane(dir){
+    laneQueues[dir].forEach(c => { if (c.moving && !c.paused) c.pause(); });
+  }
+  function resumeMovingInLane(dir){
+    laneQueues[dir].forEach(c => { if (c.moving && c.paused) c.resume(); });
+  }
+  function pauseAllMoving(){ lanes.forEach(d => pauseMovingInLane(d)); }
+  function resumeAllMoving(){ lanes.forEach(d => resumeMovingInLane(d)); }
+
+  // get the current color string for lane by checking DOM classes
+  function currentLaneColor(dir){
+    const lightBox = roadsEl[dir].querySelector(".traffic-light");
+    if (!lightBox) return null;
+    const green = lightBox.querySelector(".green");
+    if (green.classList.contains("on")) return "green";
+    const yellow = lightBox.querySelector(".yellow");
+    if (yellow.classList.contains("on")) return "yellow";
+    const red = lightBox.querySelector(".red");
+    if (red.classList.contains("on")) return "red";
+    return null;
+  }
+
+  // set a lane's light classes and timer value
+  function setLaneLightAndTimer(dir, color, seconds){
+    const box = roadsEl[dir].querySelector(".traffic-light");
+    box.querySelector(".red").classList.toggle("on", color === "red");
+    box.querySelector(".yellow").classList.toggle("on", color === "yellow");
+    box.querySelector(".green").classList.toggle("on", color === "green");
+    timersRemaining[dir] = seconds;
+    timerEls[dir].textContent = seconds;
+  }
+
+  // ----- phase and timer machine -----
+  function enterPhase(index){
+    phaseIndex = index % phases.length;
+    const phase = phases[phaseIndex];
+    const { green, yellow, red, label } = getModeDurations();
+    modeDisplay.textContent = label;
+
+    // default clear lights and timers (we'll set explicitly)
+    // compute per-lane timers based on phase
+    if (phase === "A_green"){
+      // A green; B red for (green+yellow+red)
+      setLaneLightAndTimer("north","green", green);
+      setLaneLightAndTimer("south","green", green);
+      setLaneLightAndTimer("east","red", green + yellow + red);
+      setLaneLightAndTimer("west","red", green + yellow + red);
+
+      // resume moving in A lanes and start releasing
+      resumeMovingInLane("north"); resumeMovingInLane("south");
+      // immediate release so first car starts right away
+      releaseCar("north"); releaseCar("south");
+      // record phaseTimeLeft
+      phaseTimeLeft = green;
+    }
+    else if (phase === "A_yellow"){
+      setLaneLightAndTimer("north","yellow", yellow);
+      setLaneLightAndTimer("south","yellow", yellow);
+      setLaneLightAndTimer("east","red", yellow + red);
+      setLaneLightAndTimer("west","red", yellow + red);
+
+      // no new releases and pause moving
+      pauseMovingInLane("north"); pauseMovingInLane("south");
+      phaseTimeLeft = yellow;
+    }
+    else if (phase === "all_red_AtoB"){
+      // all red (A just finished yellow, waiting before B green)
+      setLaneLightAndTimer("north","red", red);
+      setLaneLightAndTimer("south","red", red);
+      setLaneLightAndTimer("east","red", red);
+      setLaneLightAndTimer("west","red", red);
+      // ensure all paused
+      pauseAllMoving();
+      phaseTimeLeft = red;
+    }
+    else if (phase === "B_green"){
+      setLaneLightAndTimer("east","green", green);
+      setLaneLightAndTimer("west","green", green);
+      setLaneLightAndTimer("north","red", green + yellow + red);
+      setLaneLightAndTimer("south","red", green + yellow + red);
+
+      resumeMovingInLane("east"); resumeMovingInLane("west");
+      releaseCar("east"); releaseCar("west");
+      phaseTimeLeft = green;
+    }
+    else if (phase === "B_yellow"){
+      setLaneLightAndTimer("east","yellow", yellow);
+      setLaneLightAndTimer("west","yellow", yellow);
+      setLaneLightAndTimer("north","red", yellow + red);
+      setLaneLightAndTimer("south","red", yellow + red);
+      pauseMovingInLane("east"); pauseMovingInLane("west");
+      phaseTimeLeft = yellow;
+    }
+    else if (phase === "all_red_BtoA"){
+      setLaneLightAndTimer("north","red", red);
+      setLaneLightAndTimer("south","red", red);
+      setLaneLightAndTimer("east","red", red);
+      setLaneLightAndTimer("west","red", red);
+      pauseAllMoving();
+      phaseTimeLeft = red;
+    }
+
+    // also update DOM timers immediately
+    Object.keys(timersRemaining).forEach(d => { timerEls[d].textContent = timersRemaining[d]; });
+  }
+
+  // advance to next phase
+  function nextPhase(){
+    phaseIndex = (phaseIndex + 1) % phases.length;
+    enterPhase(phaseIndex);
+  }
+
+  // central tick every second:
+  let centralTickId = null;
+  function startCentralTick(){
+    if (centralTickId) return;
+    centralTickId = setInterval(() => {
+      // live mode check: if durations changed, we don't retroactively extend green; if new durations shrink current remaining, we clamp
+      const { green, yellow, red, label } = getModeDurations();
+      modeDisplay.textContent = label;
+      // per-lane timers decrement
+      lanes.forEach(dir => {
+        if (timersRemaining[dir] > 0) timersRemaining[dir]--;
+        else timersRemaining[dir] = 0;
+        timerEls[dir].textContent = timersRemaining[dir];
+      });
+
+      // Attempt to release cars for lanes currently green (release once per second)
+      lanes.forEach(dir => {
+        const color = currentLaneColor(dir);
+        if (color === "green"){
+          // release one car each second
+          releaseCar(dir);
+        }
+      });
+
+      // decrement phaseTimeLeft and move phases if needed
+      phaseTimeLeft--;
+      if (phaseTimeLeft <= 0){
+        nextPhase();
+      }
+    }, 1000);
+  }
+
+  // ----- random car arrivals -----
+  function scheduleNextArrival(){
+    const delay = Math.floor(Math.random() * 3000) + 3000; // 3-6s
+    setTimeout(() => {
+      const dir = lanes[Math.floor(Math.random() * lanes.length)];
+      addCarToLane(dir);
+      // ensure the waiting display updates
+      waitEls[dir].textContent = laneQueues[dir].filter(c=>!c.moving).length;
+      scheduleNextArrival();
+    }, delay);
+  }
+
+  // ----- initialization -----
+  function init(){
+    // add initial cars
+    lanes.forEach(dir => {
+      for (let i=0;i<initialCars[dir];i++) addCarToLane(dir);
+      waitEls[dir].textContent = laneQueues[dir].filter(c=>!c.moving).length;
+    });
+
+    // compute initial positions
+    lanes.forEach(d => updateQueuePositions(d));
+
+    // start with A_green
+    enterPhase(0);
+
+    // start central tick
+    startCentralTick();
+
+    // schedule random arrivals
+    scheduleNextArrival();
+
+    // Also keep updating mode per minute (in case system time changes)
+    setInterval(()=>{ const { label } = getModeDurations(); modeDisplay.textContent = label; }, 60000);
+  }
+
+  // run after small timeout to ensure layout stable
+  window.addEventListener("load", () => setTimeout(init, 50));
+
+  // expose a debug access if needed:
+  window._traffic = { laneQueues, addCarToLane, releaseCar, enterPhase };
+
+  </script>
+</body>
+</html>
